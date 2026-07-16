@@ -9,20 +9,98 @@ import {
   type BinaryFiles,
   type CanvasAppState,
   type CanvasElement,
+  type DiagramSpec,
   type ExcalidrawApi,
   type SaveStatus,
 } from "@/lib/canvas/types";
 import { dedupeDomainIds } from "@/lib/canvas/domain";
 import { exportCanvas, type ExportFormat } from "@/lib/canvas/export";
-import { iconToDataUrl } from "@/lib/canvas/iconLibrary";
+import { findIcon, iconToDataUrl } from "@/lib/canvas/iconLibrary";
+import { buildDiagramSkeleton } from "@/lib/canvas/diagram";
 
 const SAVE_DEBOUNCE_MS = 800;
+
+/** Marks elements the Copilot generated, so a later update replaces them in place. */
+const COPILOT_TAG = "copilotDiagram";
+
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const isCopilotEl = (e: CanvasElement): boolean => e.customData?.[COPILOT_TAG] === true;
 
 /** Cheap structural signature — Excalidraw bumps element.version on real edits. */
 function sceneSignature(elements: readonly CanvasElement[]): number {
   let sig = elements.length;
   for (const el of elements) sig = (sig * 33 + (el.version ?? 0)) >>> 0;
   return sig;
+}
+
+/**
+ * Plain-text summary of the current scene (nodes, connections, labels) so the
+ * Copilot can build on top of what's already drawn instead of starting fresh.
+ * The node/edge shape doubles as valid Mermaid so the model can extend it.
+ */
+function describeSceneElements(elements: readonly CanvasElement[]): string {
+  const live = elements.filter((e) => !e.isDeleted);
+  if (live.length === 0) return "The canvas is currently empty — nothing has been drawn yet.";
+
+  const typeOf = (e: CanvasElement) => (typeof e.type === "string" ? (e.type as string) : "");
+  const textOf = (e: CanvasElement) => (typeof e.text === "string" ? (e.text as string).trim() : "");
+  const containerOf = (e: CanvasElement) =>
+    typeof e.containerId === "string" ? (e.containerId as string) : null;
+
+  // Label bound to a container shape (Mermaid nodes render text this way).
+  const labelFor = (id: string): string => {
+    for (const t of live) {
+      if (typeOf(t) === "text" && containerOf(t) === id) {
+        const txt = textOf(t);
+        if (txt) return txt;
+      }
+    }
+    return "";
+  };
+
+  const nodeLabelById = new Map<string, string>();
+  const nodes: string[] = [];
+  for (const e of live) {
+    const t = typeOf(e);
+    if (t === "rectangle" || t === "ellipse" || t === "diamond") {
+      const label = labelFor(e.id) || "(unlabeled)";
+      nodeLabelById.set(e.id, label);
+      nodes.push(label);
+    }
+  }
+
+  const edges: string[] = [];
+  for (const e of live) {
+    const t = typeOf(e);
+    if (t === "arrow" || t === "line") {
+      const from = nodeLabelById.get(
+        (e.startBinding as { elementId?: string } | undefined)?.elementId ?? "",
+      );
+      const to = nodeLabelById.get(
+        (e.endBinding as { elementId?: string } | undefined)?.elementId ?? "",
+      );
+      if (from && to) edges.push(`${from} --> ${to}`);
+    }
+  }
+
+  const boundText = new Set(
+    live.filter((e) => typeOf(e) === "text" && containerOf(e)).map((e) => e.id),
+  );
+  const freeText: string[] = [];
+  for (const e of live) {
+    if (typeOf(e) === "text" && !boundText.has(e.id)) {
+      const txt = textOf(e);
+      if (txt) freeText.push(txt);
+    }
+  }
+  const images = live.filter((e) => typeOf(e) === "image").length;
+
+  const parts: string[] = [`The canvas currently has ${live.length} element(s).`];
+  if (nodes.length) parts.push(`Shapes/nodes: ${nodes.join(", ")}.`);
+  if (edges.length) parts.push(`Connections:\n${edges.join("\n")}`);
+  if (freeText.length) parts.push(`Standalone text/icon labels: ${freeText.slice(0, 40).join(", ")}.`);
+  if (images) parts.push(`${images} icon/image element(s).`);
+  return parts.join("\n").slice(0, 4000);
 }
 
 export function useCanvasScene({
@@ -225,6 +303,87 @@ export function useCanvasScene({
     [flush],
   );
 
+  /** Describe the current scene for the Copilot (nodes, edges, labels). */
+  const describeScene = useCallback((): string => {
+    const api = apiRef.current;
+    const fallback = (query.data?.scene_json ?? []) as unknown as CanvasElement[];
+    const elements = api ? api.getSceneElements() : fallback;
+    return describeSceneElements(elements);
+  }, [query.data]);
+
+  /**
+   * Apply a freshly-generated Copilot diagram. To keep the canvas consistent,
+   * this REPLACES the Copilot's previous diagram in place (same anchor) instead
+   * of scattering a new one — user-drawn shapes and inserted icons are untouched.
+   */
+  const syncDiagram = useCallback(
+    (els: CanvasElement[]): { count: number; replaced: boolean } => {
+      const api = apiRef.current;
+      if (!api) throw new Error("The canvas isn't ready yet.");
+      if (els.length === 0) return { count: 0, replaced: false };
+
+      const existing = api.getSceneElements().filter((e) => !e.isDeleted);
+      const prior = existing.filter(isCopilotEl);
+      const others = existing.filter((e) => !isCopilotEl(e));
+
+      // Anchor: reuse the prior Copilot diagram's top-left so updates stay put;
+      // otherwise place to the right of any user content to avoid overlap.
+      let anchorX = 0;
+      let anchorY = 0;
+      if (prior.length > 0) {
+        anchorX = Math.min(...prior.map((e) => num(e.x)));
+        anchorY = Math.min(...prior.map((e) => num(e.y)));
+      } else if (others.length > 0) {
+        anchorX = Math.max(...others.map((e) => num(e.x) + num(e.width))) + 120;
+        anchorY = Math.min(...others.map((e) => num(e.y)));
+      }
+
+      const baseX = Math.min(...els.map((e) => num(e.x)));
+      const baseY = Math.min(...els.map((e) => num(e.y)));
+      const dx = anchorX - baseX;
+      const dy = anchorY - baseY;
+
+      const tagged = els.map((e) => ({
+        ...e,
+        x: num(e.x) + dx,
+        y: num(e.y) + dy,
+        customData: { ...(e.customData ?? {}), [COPILOT_TAG]: true },
+      }));
+
+      api.updateScene({ elements: [...others, ...tagged] });
+      try {
+        api.scrollToContent?.(tagged as never, { fitToContent: true } as never);
+      } catch {
+        // best-effort
+      }
+      flush();
+      return { count: tagged.length, replaced: prior.length > 0 };
+    },
+    [flush],
+  );
+
+  /**
+   * Render a structured system-design diagram (nodes with real icons + edges)
+   * using the canvas icon library, then place it via `syncDiagram` so it
+   * evolves in place like any other Copilot diagram.
+   */
+  const insertArchitecture = useCallback(
+    async (spec: DiagramSpec): Promise<{ count: number; replaced: boolean }> => {
+      const api = apiRef.current;
+      if (!api?.addFiles) throw new Error("The canvas isn't ready yet.");
+      if (!spec.nodes || spec.nodes.length === 0) {
+        throw new Error("That diagram had no components to draw.");
+      }
+      const { convertToExcalidrawElements } = await import("@excalidraw/excalidraw");
+      const { skeleton, files } = buildDiagramSkeleton(spec);
+      if (files.length) api.addFiles(files);
+      const els = convertToExcalidrawElements(skeleton as never) as unknown as CanvasElement[];
+      if (els.length === 0) throw new Error("That produced an empty diagram.");
+      return syncDiagram(els);
+    },
+    [syncDiagram],
+  );
+
   /**
    * Drop a labelled icon/logo (inline SVG) onto the canvas as an image element,
    * offset to the right of existing content. Reuses `addElements` for placement.
@@ -272,6 +431,9 @@ export function useCanvasScene({
     flush,
     exportScene,
     addElements,
+    syncDiagram,
+    insertArchitecture,
+    describeScene,
     insertIcon,
   };
 }

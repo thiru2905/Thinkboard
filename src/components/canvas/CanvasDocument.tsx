@@ -19,6 +19,7 @@ import {
   CANVAS_ICONS,
   ICON_CATEGORIES,
   iconToDataUrl,
+  loadAllIcons,
   type CanvasIcon,
 } from "@/lib/canvas/iconLibrary";
 
@@ -33,15 +34,35 @@ export function CanvasDocument({
 }) {
   const canvas = useCanvasScene({ documentId, workspaceId });
 
-  // Let the Copilot chat draw diagrams onto this canvas (Mermaid → Excalidraw).
-  const addElementsRef = useRef(canvas.addElements);
-  addElementsRef.current = canvas.addElements;
+  // Let the Copilot chat build/update diagrams on this canvas.
+  // Keep live refs so the registered handlers always call the latest closures.
+  const syncDiagramRef = useRef(canvas.syncDiagram);
+  syncDiagramRef.current = canvas.syncDiagram;
+  const insertArchitectureRef = useRef(canvas.insertArchitecture);
+  insertArchitectureRef.current = canvas.insertArchitecture;
+  const describeSceneRef = useRef(canvas.describeScene);
+  describeSceneRef.current = canvas.describeScene;
   useEffect(() => {
     const api: CopilotDocApi = {
       kind: "canvas",
-      summarize: () => "This is an infinite Excalidraw canvas.",
+      summarize: () => describeSceneRef.current(),
       apply: async (action) => {
         if (action.target !== "canvas") throw new Error("That change doesn't apply to a canvas.");
+
+        // Preferred path: a structured, icon-based system-design diagram.
+        if (action.nodes && action.nodes.length > 0) {
+          const { count, replaced } = await insertArchitectureRef.current({
+            title: action.title,
+            nodes: action.nodes,
+            edges: action.edges ?? [],
+          });
+          return replaced
+            ? `Updated the architecture diagram (${count} shapes).`
+            : `Drew an architecture diagram (${count} shapes) with icons.`;
+        }
+
+        // Fallback: a Mermaid flowchart/sequence diagram.
+        if (!action.mermaid) throw new Error("That diagram had nothing to draw.");
         const [{ parseMermaidToExcalidraw }, { convertToExcalidrawElements }] = await Promise.all([
           import("@excalidraw/mermaid-to-excalidraw"),
           import("@excalidraw/excalidraw"),
@@ -56,8 +77,12 @@ export function CanvasDocument({
           parsed.elements as never,
         ) as unknown as CanvasElement[];
         if (els.length === 0) throw new Error("That produced an empty diagram.");
-        addElementsRef.current(els);
-        return `Added a diagram (${els.length} shapes) to the canvas.`;
+        // Replaces the Copilot's previous diagram in place so the canvas stays
+        // one consistent, evolving diagram (user shapes/icons are preserved).
+        const { count, replaced } = syncDiagramRef.current(els);
+        return replaced
+          ? `Updated the canvas diagram (${count} shapes).`
+          : `Added a diagram (${count} shapes) to the canvas.`;
       },
     };
     return registerCopilotDoc(api);
@@ -151,6 +176,8 @@ function SaveIndicator({ status }: { status: SaveStatus }) {
 function IconPalette({ onInsert }: { onInsert: (icon: CanvasIcon) => void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [library, setLibrary] = useState<CanvasIcon[] | null>(null);
+  const [loading, setLoading] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -162,16 +189,59 @@ function IconPalette({ onInsert }: { onInsert: (icon: CanvasIcon) => void }) {
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
+  // Lazily pull in the full icon set (~3,400 brands) the first time we open.
+  useEffect(() => {
+    if (!open || library || loading) return;
+    setLoading(true);
+    loadAllIcons()
+      .then(setLibrary)
+      .catch(() => setLibrary(CANVAS_ICONS))
+      .finally(() => setLoading(false));
+  }, [open, library, loading]);
+
   const q = query.trim().toLowerCase();
+  const searching = q.length > 0;
+
+  // Default (no query): curated categorized view — instant, no full load needed.
   const groups = useMemo(
     () =>
       ICON_CATEGORIES.map((cat) => ({
         category: cat,
-        icons: CANVAS_ICONS.filter(
-          (i) => i.category === cat && (q === "" || i.keywords.includes(q)),
-        ),
+        icons: CANVAS_ICONS.filter((i) => i.category === cat),
       })).filter((g) => g.icons.length > 0),
-    [q],
+    [],
+  );
+
+  // Search: across the full library (falls back to curated until it loads).
+  const results = useMemo(() => {
+    if (!searching) return [];
+    const source = library ?? CANVAS_ICONS;
+    const out: CanvasIcon[] = [];
+    for (const ic of source) {
+      if (ic.label.toLowerCase().includes(q) || ic.keywords.includes(q)) {
+        out.push(ic);
+        if (out.length >= 180) break;
+      }
+    }
+    return out;
+  }, [q, searching, library]);
+
+  const renderIcon = (icon: CanvasIcon) => (
+    <button
+      key={icon.id}
+      type="button"
+      title={icon.label}
+      onClick={() => {
+        onInsert(icon);
+        setOpen(false);
+      }}
+      className="flex flex-col items-center gap-1 rounded-md border border-transparent p-1.5 hover:border-border hover:bg-[var(--surface-hover)]"
+    >
+      <img src={iconToDataUrl(icon.svg)} alt={icon.label} className="h-8 w-8" draggable={false} />
+      <span className="w-full truncate text-center text-[10px] text-[var(--text-secondary)]">
+        {icon.label}
+      </span>
+    </button>
   );
 
   return (
@@ -192,45 +262,35 @@ function IconPalette({ onInsert }: { onInsert: (icon: CanvasIcon) => void }) {
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search databases, cloud, services…"
+              placeholder={
+                loading ? "Loading icon library…" : "Search 3,400+ icons — AWS, Figma, Redis…"
+              }
               className="w-full rounded-md border border-input bg-surface px-2.5 py-1.5 text-[12px] outline-none focus:border-ring"
             />
           </div>
           <div className="max-h-[380px] overflow-y-auto p-2">
-            {groups.length === 0 ? (
-              <div className="py-8 text-center text-[12px] text-[var(--text-tertiary)]">
-                No icons match “{query}”.
-              </div>
+            {searching ? (
+              results.length === 0 ? (
+                <div className="py-8 text-center text-[12px] text-[var(--text-tertiary)]">
+                  {loading ? "Loading icon library…" : `No icons match “${query}”.`}
+                </div>
+              ) : (
+                <>
+                  <div className="mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">
+                    {results.length}
+                    {results.length >= 180 ? "+" : ""} result{results.length === 1 ? "" : "s"}
+                    {loading ? " (loading more…)" : ""}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">{results.map(renderIcon)}</div>
+                </>
+              )
             ) : (
               groups.map((g) => (
                 <div key={g.category} className="mb-3 last:mb-0">
                   <div className="mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">
                     {g.category}
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {g.icons.map((icon) => (
-                      <button
-                        key={icon.id}
-                        type="button"
-                        title={icon.label}
-                        onClick={() => {
-                          onInsert(icon);
-                          setOpen(false);
-                        }}
-                        className="flex flex-col items-center gap-1 rounded-md border border-transparent p-1.5 hover:border-border hover:bg-[var(--surface-hover)]"
-                      >
-                        <img
-                          src={iconToDataUrl(icon.svg)}
-                          alt={icon.label}
-                          className="h-8 w-8"
-                          draggable={false}
-                        />
-                        <span className="w-full truncate text-center text-[10px] text-[var(--text-secondary)]">
-                          {icon.label}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">{g.icons.map(renderIcon)}</div>
                 </div>
               ))
             )}

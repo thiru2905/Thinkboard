@@ -42,8 +42,8 @@ const SUGGESTIONS: Record<CopilotDocKind | "none", string[]> = {
   ],
   canvas: [
     "Diagram the user signup flow",
-    "Draw a flowchart of our onboarding steps",
-    "Sketch a simple system architecture",
+    "Draw a microservices architecture with a gateway and queue",
+    "Design a system with icons: React, Node API, Postgres, Redis",
   ],
   none: [
     "Generate a 6-week roadmap for a B2B SaaS launch",
@@ -356,9 +356,22 @@ function describeAction(action: CopilotAction): {
       icon: <MapIcon className={cls} />,
     };
   }
+  if (action.nodes && action.nodes.length > 0) {
+    const nodeLines = action.nodes
+      .map((n) => `• ${n.label}${n.icon ? ` (${n.icon})` : ""}`)
+      .join("\n");
+    const edgeLines = (action.edges ?? [])
+      .map((e) => `${e.from} → ${e.to}${e.label ? ` : ${e.label}` : ""}`)
+      .join("\n");
+    return {
+      title: `Architecture diagram (${action.nodes.length} components)`,
+      preview: [nodeLines, edgeLines].filter(Boolean).join("\n\n").slice(0, 900),
+      icon: <Boxes className={cls} />,
+    };
+  }
   return {
-    title: "Add a diagram to the canvas",
-    preview: action.mermaid.slice(0, 800),
+    title: "Update the canvas diagram",
+    preview: (action.mermaid ?? "").slice(0, 800),
     icon: <Boxes className={cls} />,
   };
 }

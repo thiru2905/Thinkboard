@@ -1,37 +1,16 @@
-import {
-  siPostgresql,
-  siMysql,
-  siMongodb,
-  siRedis,
-  siSqlite,
-  siMariadb,
-  siElasticsearch,
-  siSnowflake,
-  siApachecassandra,
-  siGooglecloud,
-  siCloudflare,
-  siDocker,
-  siKubernetes,
-  siNginx,
-  siVercel,
-  siSupabase,
-  siFirebase,
-  siNodedotjs,
-  siGraphql,
-  siApachekafka,
-  siRabbitmq,
-  siPython,
-  siGo,
-  siClerk,
-  siStripe,
-  siReact,
-  siNextdotjs,
-  siTypescript,
-  siTailwindcss,
-  type SimpleIcon,
-} from "simple-icons";
+// Type-only import — erased at build time, so the `simple-icons` package is
+// NOT statically bundled. Curated brands come precomputed from ./curatedBrands,
+// and the full ~3,400-icon set is pulled in lazily by loadAllIcons().
+import type { SimpleIcon } from "simple-icons";
+import { CURATED_BRANDS } from "./curatedBrands";
 
-export type IconCategory = "Architecture" | "Databases" | "Cloud & Infra" | "Backend" | "Frontend";
+export type IconCategory =
+  | "Architecture"
+  | "Databases"
+  | "Cloud & Infra"
+  | "Backend"
+  | "Frontend"
+  | "Brands";
 
 export interface CanvasIcon {
   id: string;
@@ -54,17 +33,6 @@ function chip(inner: string): string {
     inner +
     `</svg>`
   );
-}
-
-/** Brand logo from simple-icons, drawn in its official brand color. */
-function brand(icon: SimpleIcon, label: string, category: IconCategory): CanvasIcon {
-  return {
-    id: `si-${icon.slug}`,
-    label,
-    category,
-    svg: chip(`<path d="${icon.path}" fill="#${icon.hex}"/>`),
-    keywords: `${label} ${icon.title} ${icon.slug}`.toLowerCase(),
-  };
 }
 
 /** Line-art glyph for a generic architecture concept (no brand). */
@@ -156,54 +124,7 @@ const ARCHITECTURE: CanvasIcon[] = [
   ),
 ];
 
-const DATABASES: CanvasIcon[] = [
-  brand(siPostgresql, "PostgreSQL", "Databases"),
-  brand(siMysql, "MySQL", "Databases"),
-  brand(siMongodb, "MongoDB", "Databases"),
-  brand(siRedis, "Redis", "Databases"),
-  brand(siSqlite, "SQLite", "Databases"),
-  brand(siMariadb, "MariaDB", "Databases"),
-  brand(siElasticsearch, "Elasticsearch", "Databases"),
-  brand(siSnowflake, "Snowflake", "Databases"),
-  brand(siApachecassandra, "Cassandra", "Databases"),
-  brand(siSupabase, "Supabase", "Databases"),
-  brand(siFirebase, "Firebase", "Databases"),
-];
-
-const CLOUD: CanvasIcon[] = [
-  brand(siGooglecloud, "Google Cloud", "Cloud & Infra"),
-  brand(siCloudflare, "Cloudflare", "Cloud & Infra"),
-  brand(siVercel, "Vercel", "Cloud & Infra"),
-  brand(siDocker, "Docker", "Cloud & Infra"),
-  brand(siKubernetes, "Kubernetes", "Cloud & Infra"),
-  brand(siNginx, "NGINX", "Cloud & Infra"),
-];
-
-const BACKEND: CanvasIcon[] = [
-  brand(siNodedotjs, "Node.js", "Backend"),
-  brand(siPython, "Python", "Backend"),
-  brand(siGo, "Go", "Backend"),
-  brand(siGraphql, "GraphQL", "Backend"),
-  brand(siApachekafka, "Kafka", "Backend"),
-  brand(siRabbitmq, "RabbitMQ", "Backend"),
-  brand(siClerk, "Clerk", "Backend"),
-  brand(siStripe, "Stripe", "Backend"),
-];
-
-const FRONTEND: CanvasIcon[] = [
-  brand(siReact, "React", "Frontend"),
-  brand(siNextdotjs, "Next.js", "Frontend"),
-  brand(siTypescript, "TypeScript", "Frontend"),
-  brand(siTailwindcss, "Tailwind CSS", "Frontend"),
-];
-
-export const CANVAS_ICONS: CanvasIcon[] = [
-  ...ARCHITECTURE,
-  ...DATABASES,
-  ...CLOUD,
-  ...BACKEND,
-  ...FRONTEND,
-];
+export const CANVAS_ICONS: CanvasIcon[] = [...ARCHITECTURE, ...CURATED_BRANDS];
 
 export const ICON_CATEGORIES: IconCategory[] = [
   "Architecture",
@@ -212,6 +133,93 @@ export const ICON_CATEGORIES: IconCategory[] = [
   "Backend",
   "Frontend",
 ];
+
+/** Fast lookup by canonical id and by label (both lowercased). */
+const ICON_INDEX: Map<string, CanvasIcon> = (() => {
+  const m = new Map<string, CanvasIcon>();
+  for (const ic of CANVAS_ICONS) {
+    m.set(ic.id.toLowerCase(), ic);
+    m.set(ic.label.toLowerCase(), ic);
+  }
+  return m;
+})();
+
+/**
+ * Resolve a free-form key (e.g. "redis", "postgres", "server", "auth gateway")
+ * to the best-matching icon. Tries exact id/label, then a token-overlap score
+ * across id + label + keywords. Returns null when nothing reasonably matches.
+ */
+export function findIcon(query?: string | null): CanvasIcon | null {
+  if (!query) return null;
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+
+  const direct =
+    ICON_INDEX.get(q) ?? ICON_INDEX.get(`si-${q}`) ?? ICON_INDEX.get(`arch-${q}`);
+  if (direct) return direct;
+
+  const tokens = q.split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  let best: CanvasIcon | null = null;
+  let bestScore = 0;
+  for (const ic of CANVAS_ICONS) {
+    const hay = `${ic.id} ${ic.label} ${ic.keywords}`.toLowerCase();
+    let score = 0;
+    for (const t of tokens) if (t.length > 1 && hay.includes(t)) score += 1;
+    if (score > bestScore) {
+      bestScore = score;
+      best = ic;
+    }
+  }
+  return best;
+}
+
+/** Comma-separated list of the labels the model can reference as icon keys. */
+export const ICON_KEYS: string = CANVAS_ICONS.map((i) => i.label).join(", ");
+
+/* -------------------------------------------------------------------------- */
+/*  Full library — lazily loaded so the ~3,400-icon set never bloats the       */
+/*  eager bundle. Used by the palette search so users can find any brand.      */
+/* -------------------------------------------------------------------------- */
+
+let fullLibraryCache: CanvasIcon[] | null = null;
+let fullLibraryPromise: Promise<CanvasIcon[]> | null = null;
+
+/**
+ * Load the curated icons plus every `simple-icons` brand logo into one
+ * searchable list. The dynamic import keeps the big set out of the initial
+ * chunk; the result is cached after the first call.
+ */
+export function loadAllIcons(): Promise<CanvasIcon[]> {
+  if (fullLibraryCache) return Promise.resolve(fullLibraryCache);
+  if (!fullLibraryPromise) {
+    fullLibraryPromise = import("simple-icons").then((mod) => {
+      const seen = new Set(CANVAS_ICONS.map((i) => i.id));
+      const list: CanvasIcon[] = [...CANVAS_ICONS];
+      const rec = mod as unknown as Record<string, SimpleIcon>;
+      for (const key in rec) {
+        if (!key.startsWith("si")) continue;
+        const ic = rec[key];
+        if (!ic || typeof ic.path !== "string" || typeof ic.title !== "string") continue;
+        const id = `si-${ic.slug}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        list.push({
+          id,
+          label: ic.title,
+          category: "Brands",
+          svg: chip(`<path d="${ic.path}" fill="#${ic.hex}"/>`),
+          keywords: `${ic.title} ${ic.slug}`.toLowerCase(),
+        });
+      }
+      list.sort((a, b) => a.label.localeCompare(b.label));
+      fullLibraryCache = list;
+      return list;
+    });
+  }
+  return fullLibraryPromise;
+}
 
 /** Encode an SVG string as a base64 data URL for use as an Excalidraw image. */
 export function iconToDataUrl(svg: string): string {

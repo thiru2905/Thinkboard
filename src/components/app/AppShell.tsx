@@ -12,13 +12,14 @@ import {
   ChevronDown,
   ChevronRight,
   LogOut,
-  Search,
   FileText,
   Map as MapIcon,
   Layers,
   MoreHorizontal,
   Pencil,
   Trash2,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 
 type Workspace = { id: string; name: string; slug: string };
@@ -54,6 +55,18 @@ export function AppShell({
   const { userId, signOut: clerkSignOut } = useAuth();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("tb-sidebar-collapsed") === "1";
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("tb-sidebar-collapsed", collapsed ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [collapsed]);
 
   const workspacesQuery = useQuery({
     queryKey: ["workspaces"],
@@ -239,8 +252,48 @@ export function AppShell({
 
   return (
     <div className="app-bg flex h-screen bg-background text-foreground">
-      <aside className="flex w-[260px] shrink-0 flex-col border-r border-border bg-[var(--sidebar)]">
-        <WorkspaceSwitcher
+      {collapsed ? (
+        <aside className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border bg-[var(--sidebar)] py-2">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-foreground"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+          <span
+            className="mt-1 inline-flex h-7 w-7 items-center justify-center rounded bg-primary text-primary-foreground"
+            title={currentWs.name}
+          >
+            <Boxes className="h-3.5 w-3.5" />
+          </span>
+          <button
+            type="button"
+            onClick={() => setDialog({ kind: "project" })}
+            aria-label="New project"
+            title="New project"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-foreground"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+          <div className="mt-auto flex flex-col items-center gap-1">
+            <ThemePalette align="start" />
+            <button
+              type="button"
+              onClick={signOut}
+              aria-label="Sign out"
+              title="Sign out"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-foreground"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </aside>
+      ) : (
+        <aside className="flex w-[260px] shrink-0 flex-col border-r border-border bg-[var(--sidebar)]">
+          <WorkspaceSwitcher
           workspaces={workspaces}
           current={currentWs}
           onNewWorkspace={() => setDialog({ kind: "workspace" })}
@@ -288,17 +341,27 @@ export function AppShell({
           )}
         </div>
 
-        <div className="flex items-center gap-2 border-t border-border p-2">
-          <button
-            type="button"
-            onClick={signOut}
-            className="flex flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-foreground"
-          >
-            <LogOut className="h-4 w-4" /> Sign out
-          </button>
-          <ThemePalette align="start" />
-        </div>
-      </aside>
+          <div className="flex items-center gap-2 border-t border-border p-2">
+            <button
+              type="button"
+              onClick={signOut}
+              className="flex flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-foreground"
+            >
+              <LogOut className="h-4 w-4" /> Sign out
+            </button>
+            <ThemePalette align="start" />
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-surface text-[var(--text-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-foreground"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          </div>
+        </aside>
+      )}
 
       <main className="flex min-w-0 flex-1 flex-col">{children}</main>
 

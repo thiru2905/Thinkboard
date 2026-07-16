@@ -1,15 +1,30 @@
 import { createServerFn } from "@tanstack/react-start";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { z } from "zod";
+import { boundedString, friendlyValidate } from "@/lib/ai-validate";
+
+/**
+ * Icon keys the canvas library can resolve (kept in sync with iconLibrary.ts).
+ * Inlined here so this mixed client/server module doesn't pull `simple-icons`
+ * across the server-function boundary — resolution itself is fuzzy, so the list
+ * only needs to be representative.
+ */
+const CANVAS_ICON_KEYS = [
+  "Client, Mobile, Server, Database, API / Service, Gateway / Auth, Load Balancer, Cache,",
+  "Queue, Cloud, Internet, User, Team, PostgreSQL, MySQL, MongoDB, Redis, SQLite, MariaDB,",
+  "Elasticsearch, Snowflake, Cassandra, Supabase, Firebase, Google Cloud, Cloudflare, Vercel,",
+  "Docker, Kubernetes, NGINX, Node.js, Python, Go, GraphQL, Kafka, RabbitMQ, Clerk, Stripe,",
+  "React, Next.js, TypeScript, Tailwind CSS",
+].join(" ");
 
 const messageSchema = z.object({
   role: z.enum(["user", "assistant"]),
-  content: z.string().min(1).max(8000),
+  content: boundedString(8000, 1),
 });
 
 const inputSchema = z.object({
   messages: z.array(messageSchema).min(1).max(40),
-  context: z.string().max(6000).optional(),
+  context: boundedString(6000).optional(),
 });
 
 export type CopilotMessage = z.infer<typeof messageSchema>;
@@ -27,7 +42,7 @@ const SYSTEM_PROMPT = [
  * The API key is read from server env only and never reaches the client.
  */
 export const generateCopilot = createServerFn({ method: "POST" })
-  .validator((data: unknown) => inputSchema.parse(data))
+  .validator((data: unknown) => friendlyValidate(inputSchema, data))
   .handler(async ({ data }) => {
     const { userId } = await auth();
     if (!userId) throw new Error("You must be signed in to use Copilot.");
@@ -115,18 +130,48 @@ const actionSchema = z.discriminatedUnion("target", [
   }),
   z.object({
     target: z.literal("canvas"),
-    mermaid: z.string().min(3).max(8000),
+    title: z.string().max(120).optional(),
+    // Either a structured icon-based architecture (preferred for system design)
+    // or a Mermaid diagram (generic flowchart/sequence fallback).
+    nodes: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(60),
+          label: z.string().min(1).max(80),
+          icon: z.string().max(60).optional(),
+        }),
+      )
+      .max(48)
+      .optional(),
+    edges: z
+      .array(
+        z.object({
+          from: z.string().min(1).max(60),
+          to: z.string().min(1).max(60),
+          label: z.string().max(80).optional(),
+        }),
+      )
+      .max(96)
+      .optional(),
+    mermaid: z.string().max(8000).optional(),
   }),
 ]);
 
 export type CopilotAction = z.infer<typeof actionSchema>;
 export type DocEdit = z.infer<typeof docEditSchema>;
 
-/** A parsed doc action is only usable if it carries the payload its mode needs. */
-function docActionIsComplete(a: CopilotAction): boolean {
-  if (a.target !== "doc") return true;
-  if (a.mode === "edit") return Array.isArray(a.edits) && a.edits.length > 0;
-  return typeof a.markdown === "string" && a.markdown.trim().length > 0;
+/** A parsed action is only usable if it carries the payload its mode needs. */
+function actionIsComplete(a: CopilotAction): boolean {
+  if (a.target === "doc") {
+    if (a.mode === "edit") return Array.isArray(a.edits) && a.edits.length > 0;
+    return typeof a.markdown === "string" && a.markdown.trim().length > 0;
+  }
+  if (a.target === "canvas") {
+    const hasNodes = Array.isArray(a.nodes) && a.nodes.length > 0;
+    const hasMermaid = typeof a.mermaid === "string" && a.mermaid.trim().length >= 3;
+    return hasNodes || hasMermaid;
+  }
+  return true; // roadmap: `goal` is required by the schema
 }
 
 const DOC_KIND = z.enum(["page", "roadmap", "canvas"]);
@@ -134,7 +179,9 @@ const DOC_KIND = z.enum(["page", "roadmap", "canvas"]);
 const actInputSchema = z.object({
   messages: z.array(messageSchema).min(1).max(40),
   docKind: DOC_KIND,
-  docSummary: z.string().max(8000).optional(),
+  // Truncates instead of rejecting — a long document summary must never break
+  // the request with a raw validation error.
+  docSummary: boundedString(8000).optional(),
 });
 
 /** Each doc kind may only ever produce one action target. */
@@ -159,7 +206,24 @@ function actSystemPrompt(kind: z.infer<typeof DOC_KIND>): string {
         ].join(" ")
       : kind === "roadmap"
         ? `{"target":"roadmap","goal":"<one concise line describing what to build a dependency-aware roadmap for>"}`
-        : `{"target":"canvas","mermaid":"<a valid, simple Mermaid diagram, e.g. 'flowchart TD\\n  A[Start] --> B[Next]'>"}`;
+        : [
+            "DEFAULT: return a Mermaid diagram (flowchart or sequenceDiagram), e.g.",
+            `{"target":"canvas","mermaid":"flowchart TD\\n  A[Client] --> B[API]\\n  B --> C[(Database)]"}`,
+            "Keep Mermaid valid and simple; do not wrap it in code fences. Use this for ALL diagrams by default,",
+            "including system designs — unless the user EXPLICITLY asks for icons or logos.",
+            "",
+            'ICONS ARE OPT-IN: ONLY when the user explicitly asks for icons/logos (e.g. "use icons", "with logos",',
+            '"make it aesthetic with icons", "icon diagram") return the structured icon form instead:',
+            `{"target":"canvas","title":"<optional short title>","nodes":[{"id":"web","label":"Web App","icon":"React"},{"id":"api","label":"API","icon":"Node.js"},{"id":"db","label":"Database","icon":"PostgreSQL"},{"id":"cache","label":"Cache","icon":"Redis"}],"edges":[{"from":"web","to":"api"},{"from":"api","to":"db"},{"from":"api","to":"cache","label":"reads"}]}`,
+            "For the icon form: unique node ids; edges reference existing node ids;",
+            `set each node's "icon" to the CLOSEST match from this list: ${CANVAS_ICON_KEYS} (omit "icon" if nothing fits).`,
+            "Never use the icon form unless the user asked for icons/logos.",
+            "",
+            "IMPORTANT — the canvas may already contain a diagram (shown below). When the user asks to change/extend it,",
+            "return the ENTIRE updated diagram in the SAME form it already uses, reproducing every existing node and",
+            "connection AND applying the change. Keep existing labels EXACTLY the same unless asked to rename. The whole",
+            "diagram replaces the previous one in place, so anything you omit is lost.",
+          ].join(" ");
   return [
     "You are Thinkboard Copilot, embedded in a visual product-management workspace.",
     `The user is currently editing a ${kind} document.`,
@@ -169,7 +233,7 @@ function actSystemPrompt(kind: z.infer<typeof DOC_KIND>): string {
     `When you emit an action for this document: ${shape}`,
     "Never emit an action whose target does not match the current document type.",
     kind === "canvas"
-      ? "Keep Mermaid syntactically valid and simple. Prefer flowchart or sequenceDiagram. Do not wrap it in code fences."
+      ? "Default to Mermaid for every diagram, including system designs. Use the structured nodes/edges icon form ONLY when the user explicitly asks for icons or logos. Stay consistent with the existing canvas contents shown in context — build on them rather than inventing an unrelated diagram."
       : kind === "page"
         ? "When writing Markdown, keep it well-structured with headings, short paragraphs, and lists."
         : "Keep the goal specific and scoped to what the user asked.",
@@ -182,7 +246,7 @@ function actSystemPrompt(kind: z.infer<typeof DOC_KIND>): string {
  * action for the client to preview and (on confirm) apply.
  */
 export const copilotAct = createServerFn({ method: "POST" })
-  .validator((data: unknown) => actInputSchema.parse(data))
+  .validator((data: unknown) => friendlyValidate(actInputSchema, data))
   .handler(async ({ data }): Promise<{ reply: string; action: CopilotAction | null }> => {
     const { userId } = await auth();
     if (!userId) throw new Error("You must be signed in to use Copilot.");
@@ -258,7 +322,7 @@ export const copilotAct = createServerFn({ method: "POST" })
       if (
         result.success &&
         result.data.target === KIND_TO_TARGET[data.docKind] &&
-        docActionIsComplete(result.data)
+        actionIsComplete(result.data)
       ) {
         action = result.data;
       }

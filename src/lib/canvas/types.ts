@@ -14,6 +14,28 @@ export interface CanvasElement {
 
 export type BinaryFiles = Record<string, unknown>;
 
+/** A single component in a Copilot-generated system-design diagram. */
+export interface DiagramNode {
+  id: string;
+  label: string;
+  /** Icon key resolved against the canvas icon library (e.g. "redis", "server"). */
+  icon?: string;
+}
+
+/** A directed connection between two diagram nodes. */
+export interface DiagramEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+/** A structured architecture diagram the Copilot can render with real icons. */
+export interface DiagramSpec {
+  title?: string;
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+}
+
 export interface CanvasAppState {
   scrollX?: number;
   scrollY?: number;

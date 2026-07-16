@@ -71,8 +71,9 @@ export function PageDocument({
         try {
           const md = await ed.toMarkdown();
           // The model needs the real text to produce exact `find` strings for
-          // targeted edits, so send the whole document (capped generously).
-          return md.length > 12000 ? `${md.slice(0, 12000)}\n…(truncated)` : md;
+          // targeted edits. Keep this within the Copilot docSummary limit (8000)
+          // so the request never trips server-side validation.
+          return md.length > 7900 ? `${md.slice(0, 7900)}\n…(truncated)` : md;
         } catch {
           return "";
         }
@@ -602,7 +603,9 @@ function AiMenu({
       if (!apiRef.current) throw new Error("Editor not ready.");
       const markdown = await apiRef.current.toMarkdown();
       if (!markdown.trim()) throw new Error("The document is empty.");
-      return summarizeDocument({ data: { markdown, workspaceId, documentId } });
+      return summarizeDocument({
+        data: { markdown: markdown.slice(0, 30000), workspaceId, documentId },
+      });
     },
     onSuccess: (r) => setPreview({ title: "Summary", markdown: r.markdown }),
     onError: (e) => toast.error(e instanceof Error ? e.message : "Summarize failed"),

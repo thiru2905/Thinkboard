@@ -1,6 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { z } from "zod";
+import { boundedString, friendlyValidate } from "@/lib/ai-validate";
+
+const AI_INPUT_MESSAGE =
+  "That document is a bit too large or the request was malformed. Try again with a smaller selection.";
 
 const MODEL = "deepseek-chat";
 const PROMPT_VERSION = "docs-v1";
@@ -94,13 +98,13 @@ async function requireUser() {
 }
 
 const summarizeInput = z.object({
-  markdown: z.string().min(1).max(30000),
+  markdown: boundedString(30000, 1),
   workspaceId: z.string().uuid(),
   documentId: z.string().uuid(),
 });
 
 export const summarizeDocument = createServerFn({ method: "POST" })
-  .validator((d: unknown) => summarizeInput.parse(d))
+  .validator((d: unknown) => friendlyValidate(summarizeInput, d, AI_INPUT_MESSAGE))
   .handler(async ({ data }): Promise<{ markdown: string }> => {
     const userId = await requireUser();
     const markdown = await deepseekText({
@@ -120,14 +124,14 @@ export const summarizeDocument = createServerFn({ method: "POST" })
   });
 
 const writeInput = z.object({
-  instruction: z.string().min(1).max(2000),
-  contextMarkdown: z.string().max(20000).nullish(),
+  instruction: boundedString(2000, 1),
+  contextMarkdown: boundedString(20000).nullish(),
   workspaceId: z.string().uuid(),
   documentId: z.string().uuid(),
 });
 
 export const docWrite = createServerFn({ method: "POST" })
-  .validator((d: unknown) => writeInput.parse(d))
+  .validator((d: unknown) => friendlyValidate(writeInput, d, AI_INPUT_MESSAGE))
   .handler(async ({ data }): Promise<{ markdown: string }> => {
     const userId = await requireUser();
     const markdown = await deepseekText({
